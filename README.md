@@ -33,12 +33,14 @@
 |---|---|
 | `index.js` | 插件入口：探测宿主、注册设置页、后台扫描、导出业务函数 |
 | `src/kernel.js` | 唯一的宿主接触面（探测 / 取服务 / 调会话模型 / 读写状态） |
-| `src/scan.js` | 引擎扫描（Ollama 11434，llama.cpp 8080/8081/8000/1234/5000） |
+| `src/scan.js` | 引擎扫描（已知端口 + 动态端口，见下） |
+| `src/ports.js` | 端口枚举：`netstat` / `/proc/net/tcp` / `lsof` 三平台解析，纯函数可测 |
 | `src/clean.js` | 缓存清理（Ollama `keep_alive: 0` 全部卸载；llama.cpp 如实报告不支持） |
 | `src/review.js` | 执行→验收→重跑循环，`pass / fail / unavailable` 三态判定 |
 
 ## 行为
 
+- **端口发现**：先探已知端口（Ollama 11434 与 `OLLAMA_HOST` 里的端口，llama.cpp 8080/8081/8000/1234/5000），再向系统要当前实际监听 TCP 端口（剔除 49152 及以上的临时/RPC 段），把没覆盖到的逐个试 `/api/tags` 与 `/v1/models`。响应的 JSON 形状是判据——`{"models":[...]}` 算 Ollama，`{"data":[...]}` 算 llama.cpp，别的 200 不算引擎。已知与显式配置的端口给 700ms，动态端口给 400ms。已知局限：只探 `127.0.0.1`（只监听 `::1` 的引擎扫不到），49152 以上的端口不自动发现（可在设置里显式指定）。
 - **启动引擎**：没扫到引擎时，设置页会给出「启动 Ollama」/「启动 llama.cpp」按钮。点击后后台拉起、等到端口响应再自动重扫。llama.cpp 需要先填 gguf 路径（文件不存在则不启动）；已在运行时不会重复拉起。子进程 detached、不经 shell、argv 固定。
 - **启用 / 取消启用**：设置页有一个“作为子 Agent 启用”开关，默认关闭；未启用时 `local_review_run` 直接返回 `disabled`，不会偷偷跑。没扫到本地模型时开关置灰并提示原因。开关改动立即落盘。
 - **执行入口在会话，不在设置页**：Agent 通过三个工具调用 —— `local_review_run`（执行+验收+重跑）、`local_engines`（列引擎）、`local_cache_clean`（清缓存）。设置页只做配置与清理。
@@ -60,9 +62,10 @@
 node test/run.mjs     # 17 项：扫描、清理、循环、能力探测、挂载回执
 node test/extra.mjs   # 43 项：本地引擎调用、任务全链路、会话工具、配置合并、前端渲染
 node test/start.mjs   # 13 项：引擎启动的命令构造、幂等、并发、超时、spawn 失败
+node test/ports.mjs   # 29 项：三平台端口解析、探测顺序、动态端口发现、形状校验、临时端口隔离、超时预算
 ```
 
-三套都是离线的：mock 引擎 + 假宿主 + stub React，不需要 DSH、不需要真机。
+四套都是离线的：mock 引擎 + 假宿主 + stub React，不需要 DSH、不需要真机。
 
 ## 备用安装（开发/离线）
 
