@@ -2,6 +2,20 @@
 
 本地模型干活、当前会话模型验收的循环插件。Ollama / llama.cpp 双引擎扫描，本地 KV 缓存一键全清，设置页可选执行模型。
 
+## 安装
+
+**用 DSH 自己的插件安装入口**（设置 → 插件 → 添加插件），三选一：
+
+| 填什么 | 例子 |
+|---|---|
+| npm 包名 | `dsh-local-review-loop` |
+| GitHub 仓库地址 | `https://github.com/ccr-wer/dsh-local-review-loop` |
+| 本地目录路径 | `D:\scnet\dsh-local-review-loop` |
+
+安装源选「npm 官方源」时，包名会从 npm 拉取（当前 `latest` 为 0.3.1）。装完重启 DSH，设置页会出现「本地模型验收」。
+
+`tools/install.mjs` 仅作为**离线/开发用备用方式**：它把仓库目录链接进 profile 并写 `dependencies` + `dsh.profile.bundles`。日常安装不需要它，且不要与官方安装器同时使用，否则会出现两份登记。
+
 ## 设计约束
 
 **不随 DSH 版本变化。** 具体做法：
@@ -48,12 +62,12 @@ node test/extra.mjs   # 43 项：本地引擎调用、任务全链路、会话�
 node test/start.mjs   # 13 项：引擎启动的命令构造、幂等、并发、超时、spawn 失败
 ```
 
-两套都是离线的：mock 引擎 + 假宿主 + stub React，不需要 DSH、不需要真机。
+三套都是离线的：mock 引擎 + 假宿主 + stub React，不需要 DSH、不需要真机。
 
-## 安装位置
+## 备用安装（开发/离线）
 
+```powershell
+node tools/install.mjs
 ```
-~/.dsh/profiles/desktop/node_modules/dsh-local-review-loop  ->  D:\scnet\dsh-local-review-loop
-```
 
-profile 的 `package.json` 里同时登记了 `dependencies` 与 `dsh.profile.bundles`，备份为 `package.json.bak-local-loop`。
+它会在 profile 里建立到本仓库的目录联接，并登记 `dependencies` 与 `dsh.profile.bundles`；备份为 `package.json.bak-local-loop`。生产安装优先用上面的 DSH 安装入口。
