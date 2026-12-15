@@ -10,7 +10,7 @@ import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { runTask, pickEngine, formatRun, apply } from '../index.js'
+import { runTask, pickEngine, formatRun, apply, review, chooseEngine, version } from '../index.js'
 import { generateText } from '../src/local.js'
 import { BOOT_FILE, CONFIG_FILE, writeConfig } from '../src/kernel.js'
 
@@ -95,7 +95,7 @@ check('无模型时降级到空串', pickEngine({ engines: [{ kind: 'llamacpp', 
 
 /* ------------------------------------------------------ full run: task → loop */
 
-writeConfig({ host: '127.0.0.1', engine: 'ollama', model: 'qwen2.5:7b', maxRounds: 3 })
+writeConfig({ host: '127.0.0.1', engine: 'ollama', model: 'qwen2.5:7b', maxRounds: 3, enabled: true })
 
 const verdicts = ['FAIL\n缺少错误处理', 'PASS']
 let reviewCalls = 0
@@ -125,6 +125,12 @@ check('任务结果带上引擎与轮数', chain.engine === 'ollama' && chain.mo
 check('空任务被拒绝', (await runTask(ctx, { task: '  ', engines: [ollamaEngine] })).status === 'no-task')
 check('无引擎时明确报错', (await runTask(ctx, { task: 'x', engines: [] })).status === 'no-engine')
 check('引擎无模型时报 no-model', (await runTask(ctx, { task: 'x', engines: [{ kind: 'llamacpp', baseUrl: 'http://127.0.0.1:1', models: [] }] })).status === 'no-model')
+
+// 开关闸门：未启用时不得执行，即使引擎就位。
+writeConfig({ enabled: false })
+check('未启用时拒绝执行', (await runTask(ctx, { task: 'x', engines: [ollamaEngine] })).status === 'disabled')
+writeConfig({ enabled: true })
+check('启用后可执行', (await runTask(ctx, { task: 'x', engines: [ollamaEngine] })).status !== 'disabled')
 
 // 执行入口已移到会话工具，设置页不再承载任务录入。
 
@@ -214,6 +220,21 @@ const flatten = (node, out = []) => {
 const labels = rendered ? flatten(rendered) : []
 check('渲染出标题', labels.includes('本地模型验收'), JSON.stringify(labels.slice(0, 6)))
 check('设置页保留配置控件', rendered ? JSON.stringify(rendered).includes('select') : false)
+check('设置页有启用开关', labels.includes('作为子 Agent 启用') && JSON.stringify(rendered).includes('checkbox'), JSON.stringify(labels.slice(0, 8)))
+check('无引擎时给出启动入口', labels.includes('启动 Ollama') && labels.includes('启动 llama.cpp'), JSON.stringify(labels))
+check('gguf 路径框有占位提示且失焦即存', (() => {
+  const inputs = []
+  const walk = node => {
+    if (!node || typeof node !== 'object') return
+    if (node.type === 'input') inputs.push(node.props ?? {})
+    const kids = node.props?.children ?? node.children
+    if (Array.isArray(kids)) kids.forEach(walk)
+    else if (kids && typeof kids === 'object') walk(kids)
+  }
+  walk(rendered)
+  const pathInput = inputs.find(props => props.type === 'text')
+  return Boolean(pathInput && typeof pathInput.placeholder === 'string' && typeof pathInput.onBlur === 'function')
+})())
 check('渲染出保存/扫描/清理', ['保存', '重新扫描', '清理全部缓存'].every(text => labels.includes(text)), JSON.stringify(labels))
 check('设置页不再有任务录入框', !JSON.stringify(rendered).includes('textarea'))
 check('标题说明指向会话执行', labels.some(text => typeof text === 'string' && text.includes('会话')), JSON.stringify(labels.slice(0, 4)))
@@ -233,6 +254,25 @@ check('注册了三个会话工具', tools.length === 3, JSON.stringify(tools.ma
 check('工具名符合契约', ['local_review_run', 'local_engines', 'local_cache_clean'].every(n => tools.some(t => t.name === n)))
 check('工具可执行且带 schema', tools.every(t => typeof t.execute === 'function' && t.parameters?.type === 'object'))
 check('formatRun 输出可读', formatRun({ status: 'accepted', engine: 'ollama', model: 'm', rounds: [1, 2], output: 'done' }).includes('状态：accepted'))
+
+/* ------------------------------------------------------- 配置与判定健壮性 */
+
+check('版本号取自 package.json', version === JSON.parse(fs.readFileSync('package.json', 'utf8')).version, version)
+
+writeConfig({ engine: 'ollama', model: 'qwen2.5:7b' })
+chooseEngine({ model: 'llama3.1:8b' })
+const afterSave = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'))
+check('保存不会丢掉引擎选择', afterSave.engine === 'ollama' && afterSave.model === 'llama3.1:8b', JSON.stringify(afterSave))
+
+chooseEngine({ enabled: true })
+check('开关不改动模型选择', JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')).model === 'llama3.1:8b')
+
+const judge = text => ({ get: name => (name === 'llm' ? { complete: async () => text } : undefined) })
+check('PASS 判为通过', (await review(judge('PASS'), { task: 't', output: 'o' })).decision === 'pass')
+const failedVerdict = await review(judge('FAIL\n缺少边界处理'), { task: 't', output: 'o' })
+check('FAIL 判为驳回并带理由', failedVerdict.decision === 'fail' && failedVerdict.text.includes('缺少边界处理'))
+check('乱答不算通过也不空转', (await review(judge('我觉得还可以'), { task: 't', output: 'o' })).decision === 'unavailable')
+check('调不到 llm 报不可用', (await review({ get: () => undefined }, { task: 't', output: 'o' })).decision === 'unavailable')
 
 ollama.server.close(); llama.server.close()
 fs.rmSync(CONFIG_FILE, { force: true })

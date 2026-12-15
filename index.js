@@ -11,20 +11,24 @@
  * @module index.js
  */
 
+import fs from 'node:fs'
+
 import { cleanAll } from './src/clean.js'
+import { startEngine } from './src/engine-start.js'
 import { generateText } from './src/local.js'
 import { DEFAULT_MAX_ROUNDS, runLoop } from './src/review.js'
 import { scan } from './src/scan.js'
 import { detect, readConfig, reviewWithSessionModel, service, writeBoot, writeConfig } from './src/kernel.js'
 
 export const name = 'local-review-loop'
-export const version = '0.1.0'
+// Read once from package.json: a hand-maintained copy had already drifted.
+export const version = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
 
 /** Surfaced for tests and for a future CLI; the UI never calls these directly. */
 export { cleanAll, runLoop, scan }
 
 const CHANNEL = 'local-review-loop'
-const ENDPOINTS = ['status', 'scan', 'clean', 'save']
+const ENDPOINTS = ['status', 'scan', 'clean', 'save', 'start']
 
 /** Human-readable summary of a loop result, for the tool channel. */
 export function formatRun(result) {
@@ -147,7 +151,11 @@ export function apply(ctx, config = {}) {
     version,
     startedAt,
     capabilities,
-    config: { maxRounds: settings.maxRounds ?? DEFAULT_MAX_ROUNDS, host: settings.host ?? '127.0.0.1' },
+    config: {
+      maxRounds: settings.maxRounds ?? DEFAULT_MAX_ROUNDS,
+      host: settings.host ?? '127.0.0.1',
+      enabled: settings.enabled === true,
+    },
     section: { attempted: false, registered: false, error: '', shape: [] },
     scan: null,
   }
@@ -200,7 +208,12 @@ export function apply(ctx, config = {}) {
           }
           if (endpoint === 'scan') return scan(settings.host ?? '127.0.0.1', { ollamaPorts: settings.ollamaPorts, llamacppPorts: settings.llamacppPorts })
           if (endpoint === 'clean') return cleanAll(await scan(settings.host ?? '127.0.0.1', { ollamaPorts: settings.ollamaPorts, llamacppPorts: settings.llamacppPorts }))
-          if (endpoint === 'save') return chooseEngine({ model: payload?.model, maxRounds: payload?.maxRounds })
+          if (endpoint === 'save') return chooseEngine({ model: payload?.model, maxRounds: payload?.maxRounds, enabled: payload?.enabled, llamacppModel: payload?.llamacppModel })
+          if (endpoint === 'start') {
+            return startEngine(payload?.kind, { ...settings, ...readConfig(), host: settings.host ?? '127.0.0.1' }, {
+              scanFn: scan,
+            })
+          }
           return null
         }), 'local-review-loop: settings rpc')
       })
@@ -274,6 +287,10 @@ function buildPrompt(task, feedback, round) {
  * and a rejection loops back with the reviewer's notes.
  */
 export async function runTask(ctx, { task, maxRounds, model, signal, engines } = {}) {
+  const gate = readConfig()
+  if (gate.enabled !== true) {
+    return { status: 'disabled', reason: '本地模型未启用为子 Agent：请到设置页开启' }
+  }
   if (typeof task !== 'string' || task.trim() === '') {
     return { status: 'no-task', reason: '没有给出任务内容' }
   }
@@ -319,19 +336,29 @@ export async function runTask(ctx, { task, maxRounds, model, signal, engines } =
   return { ...result, engine: chosen.engine.kind, model: chosen.model }
 }
 
-/** Persist the user's execution-model choice (called by the settings view). */
+/** Persist the user's execution-model choice and the on/off switch. */
 export function chooseEngine(patch) {
-  return writeConfig({
-    engine: patch?.engine ?? null,
-    model: patch?.model ?? null,
-    maxRounds: patch?.maxRounds ?? DEFAULT_MAX_ROUNDS,
-  })
+  // Merge over what is stored: a save from the UI carries only model/rounds/
+  // enabled, so a blind `engine: null` would forget the chosen engine every
+  // time the switch was flipped.
+  const current = readConfig()
+  const next = {
+    engine: typeof patch?.engine === 'string' ? patch.engine : (current.engine ?? null),
+    model: typeof patch?.model === 'string' ? patch.model : (current.model ?? null),
+    maxRounds: patch?.maxRounds ?? current.maxRounds ?? DEFAULT_MAX_ROUNDS,
+  }
+  if (typeof patch?.enabled === 'boolean') next.enabled = patch.enabled
+  if (typeof patch?.llamacppModel === 'string') next.llamacppModel = patch.llamacppModel.trim()
+  return writeConfig(next)
 }
 
 /** Full status for the settings view: engines, config, and the reviewer seam. */
 export async function status(ctx) {
   const settings = readConfig()
-  const result = await scan(settings.host ?? '127.0.0.1')
+  const result = await scan(settings.host ?? '127.0.0.1', {
+    ollamaPorts: settings.ollamaPorts,
+    llamacppPorts: settings.llamacppPorts,
+  })
   const llm = service(ctx, 'llm')
   return {
     engines: result.engines,
@@ -356,9 +383,14 @@ export async function review(ctx, { task, output, signal }) {
   ].join('\n')
   const verdict = await reviewWithSessionModel(ctx, { prompt, signal })
   if (verdict.ok !== true) return { decision: 'unavailable', reason: verdict.reason }
-  const accepted = /^\s*PASS\b/iu.test(verdict.text)
+  const head = verdict.text.trimStart().slice(0, 4).toUpperCase()
+  // Only an explicit PASS/FAIL counts. A judge that answers something else has
+  // not judged: looping on that would burn rounds against a non-answer.
+  if (!head.startsWith('PASS') && !head.startsWith('FAIL')) {
+    return { decision: 'unavailable', reason: `审查模型未按 PASS/FAIL 回答：${verdict.text.slice(0, 80)}` }
+  }
   return {
-    decision: accepted ? 'pass' : 'fail',
+    decision: head.startsWith('PASS') ? 'pass' : 'fail',
     text: verdict.text.replace(/^\s*(PASS|FAIL)\b/iu, '').trim(),
     via: verdict.via,
   }

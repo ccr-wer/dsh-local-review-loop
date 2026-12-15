@@ -1,11 +1,15 @@
 /**
  * Client half: the Settings section.
  *
- * Written in the plain module format DSH serves for client plugins (no build
- * step). Everything shown comes from the host over the plugin's own RPC
- * channel; the section never touches the filesystem or the local engines
- * directly. A host build that exposes no connection simply renders the
- * "unavailable" state instead of breaking the page.
+ * Plain module format DSH serves for client plugins (no build step). All data
+ * comes from the host over the plugin's own RPC channel.
+ *
+ * UI conventions borrowed from dsh-xmarket:
+ *  - colours come from DSH theme tokens (`--dsw-alias-*`) with hex fallbacks,
+ *    so light/dark both work and a renamed token only loses the fallback;
+ *  - one explicit phase (`loading` / `ready` / `error`) instead of a pile of
+ *    booleans, so a failed load can never render as "no engines";
+ *  - transient feedback via `flash()`, which clears itself.
  */
 
 window.__ModuleLoader__.load({
@@ -13,6 +17,20 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
+
+    const C = {
+      text: 'var(--dsw-alias-label-primary, #1f2328)',
+      sub: 'var(--dsw-alias-label-secondary, #667085)',
+      faint: 'var(--dsw-alias-label-tertiary, #98a2b3)',
+      card: 'var(--dsw-alias-bg-layer-1, #ffffff)',
+      soft: 'var(--dsw-alias-bg-layer-2, #f5f6f8)',
+      border: 'var(--dsw-alias-border-l2, #e4e7ec)',
+      borderSoft: 'var(--dsw-alias-border-l1, #f0f1f3)',
+      brand: 'var(--dsw-alias-brand-primary, #4176e6)',
+      danger: 'var(--dsw-alias-state-error-primary, #d92d20)',
+      ok: 'var(--dsw-alias-state-success-primary, #067647)',
+    }
+    const tint = (token, percent) => `color-mix(in srgb, ${token} ${percent}%, transparent)`
 
     const DICT = {
       nav: '本地模型验收',
@@ -23,99 +41,182 @@ window.__ModuleLoader__.load({
       save: '保存',
       engines: '本地引擎',
       none: '未发现本地引擎（Ollama / llama.cpp）',
+      noneHint: '确认 Ollama 已在 11434 运行，或 llama.cpp 的 server 已启动后再点“重新扫描”。',
       reviewer: '审查模型',
       reviewerOn: '使用当前会话模型',
       reviewerOff: '宿主未提供会话模型',
       model: '执行模型',
       rounds: '最大轮数',
-      task: '任务',
-      taskHint: '交给本地模型执行，当前会话模型验收',
-      run: '开始执行',
-      running: '执行中…',
-      result: '结果',
-      noTask: '先写任务内容',
-      status: {
-        accepted: '已通过验收',
-        exhausted: '达到轮数上限仍未通过',
-        'review-unavailable': '审查模型不可用',
-        'generate-failed': '本地模型执行失败',
-        'review-failed': '审查调用失败',
-        'no-engine': '没有可用本地引擎',
-        'no-model': '本地引擎没有已加载模型',
-        'no-task': '未填写任务',
-        aborted: '已中止',
-      },
+      enable: '作为子 Agent 启用',
+      enableOn: '已启用',
+      enableOff: '未启用',
+      needEngine: '未发现本地模型，无法启用',
+      needModel: '引擎已就绪但没有模型，无法启用',
+      startOllama: '启动 Ollama',
+      startLlama: '启动 llama.cpp',
+      starting: '启动中…',
+      llamaPath: 'gguf 模型路径',
+      llamaPathHint: '启动 llama.cpp 需要本地 gguf 文件路径',
+      pathSaved: '路径已保存',
+      started: '已就绪',
       busy: '处理中…',
       unavailable: '宿主未提供 connection 服务，此页只读。',
-      cleaned: '清理完成：',
+      cleaned: '清理完成',
       failed: '操作失败：',
+      retry: '重试',
+      models: '个模型',
     }
     const t = key => DICT[key] ?? key
 
     const CSS = `
-      .lrl-root { display:flex; flex-direction:column; gap:14px; padding:4px 2px 8px; font-size:13px; }
-      .lrl-head h3 { margin:0 0 4px; font-size:15px; font-weight:600; }
-      .lrl-head p { margin:0; opacity:.62; font-size:12px; }
-      .lrl-card { border:1px solid rgba(127,127,127,.24); border-radius:10px; padding:12px 14px; }
-      .lrl-row { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:5px 0; }
-      .lrl-label { opacity:.72; }
-      .lrl-engine { display:flex; flex-direction:column; gap:6px; }
-      .lrl-tag { display:inline-block; padding:1px 7px; border-radius:999px; font-size:11px; background:rgba(87,153,255,.14); color:#4a86ff; }
-      .lrl-models { opacity:.7; font-size:12px; line-height:1.6; word-break:break-all; }
-      .lrl-actions { display:flex; gap:8px; flex-wrap:wrap; }
-      .lrl-btn { border:1px solid rgba(127,127,127,.35); background:transparent; color:inherit; border-radius:7px; padding:5px 12px; font-size:12px; cursor:pointer; }
-      .lrl-btn:hover { border-color:#4a86ff; color:#4a86ff; }
-      .lrl-btn:disabled { opacity:.45; cursor:default; }
-      .lrl-btn.primary { border-color:#4a86ff; color:#4a86ff; }
-      .lrl-note { font-size:12px; opacity:.7; }
-      .lrl-err { color:#e0554b; font-size:12px; white-space:pre-wrap; }
-      .lrl-select { background:transparent; color:inherit; border:1px solid rgba(127,127,127,.35); border-radius:7px; padding:3px 8px; font-size:12px; max-width:240px; }
+      .lrl-root { max-width: 920px; padding: 4px 2px 24px; color: ${C.text}; }
+      .lrl-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+      .lrl-title { margin: 0; font-size: 15px; line-height: 1.4; font-weight: 500; }
+      .lrl-sub { margin: 6px 0 0; font-size: 13px; line-height: 1.65; color: ${C.sub}; max-width: 620px; }
+      .lrl-pill { flex: none; padding: 2px 9px; border-radius: 999px; font-size: 11px; line-height: 18px; white-space: nowrap; }
+      .lrl-pill.on { color: ${C.ok}; background: ${tint(C.ok, 12)}; }
+      .lrl-pill.off { color: ${C.faint}; background: ${tint(C.faint, 12)}; }
+      .lrl-card { border: 1px solid ${C.border}; border-radius: 10px; background: ${C.card}; padding: 14px 16px; margin-bottom: 12px; }
+      .lrl-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+      .lrl-label { font-size: 13px; color: ${C.sub}; }
+      .lrl-note { font-size: 12px; color: ${C.faint}; }
+      .lrl-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 0; border-top: 1px solid ${C.borderSoft}; }
+      .lrl-row:first-of-type { border-top: none; }
+      .lrl-engine { padding: 8px 0; border-top: 1px solid ${C.borderSoft}; }
+      .lrl-engine:first-of-type { border-top: none; }
+      .lrl-engine-head { display: flex; align-items: center; gap: 8px; }
+      .lrl-tag { padding: 0 7px; border-radius: 999px; font-size: 11px; line-height: 18px; color: ${C.brand}; background: ${tint(C.brand, 12)}; }
+      .lrl-models { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px; }
+      .lrl-chip { padding: 1px 8px; border-radius: 6px; font-size: 12px; color: ${C.sub}; background: ${C.soft}; }
+      .lrl-empty { padding: 14px 0 4px; }
+      .lrl-empty strong { display: block; font-size: 13px; font-weight: 500; margin-bottom: 4px; }
+      .lrl-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+      .lrl-btn { border: 1px solid ${C.border}; background: transparent; color: ${C.text}; border-radius: 7px; padding: 5px 12px; font-size: 12px; line-height: 20px; cursor: pointer; }
+      .lrl-btn:hover:not(:disabled) { border-color: ${C.brand}; color: ${C.brand}; }
+      .lrl-btn:disabled { opacity: .45; cursor: default; }
+      .lrl-btn.primary { border-color: ${C.brand}; color: ${C.brand}; }
+      .lrl-btn:focus, .lrl-btn:focus-visible { outline: none !important; }
+      .lrl-select { background: transparent; color: ${C.text}; border: 1px solid ${C.border}; border-radius: 7px; padding: 3px 8px; font-size: 12px; max-width: 260px; }
+      .lrl-switch { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
+      .lrl-switch input { margin: 0; cursor: pointer; }
+      .lrl-toast { margin-top: 10px; padding: 8px 12px; border-radius: 8px; font-size: 12px; color: ${C.ok}; background: ${tint(C.ok, 10)}; white-space: pre-wrap; }
+      .lrl-error { margin-top: 10px; padding: 8px 12px; border-radius: 8px; font-size: 12px; color: ${C.danger}; background: ${tint(C.danger, 10)}; white-space: pre-wrap; }
     `
 
     function Section(props) {
       const rpc = props.rpc
-      const [state, setState] = React.useState({ loading: true, error: '', data: null, notice: '' })
-      const [choice, setChoice] = React.useState({ model: '', maxRounds: 3 })
+      const [state, setState] = React.useState({ phase: 'loading', data: null, error: '' })
+      const [choice, setChoice] = React.useState({ model: '', maxRounds: 3, enabled: false })
+      const [toast, setToast] = React.useState('')
+      const [busy, setBusy] = React.useState(false)
+      const [llamaModel, setLlamaModel] = React.useState('')
+      const [starting, setStarting] = React.useState('')
 
       const call = async (endpoint, payload) => {
         if (typeof rpc !== 'function') throw new Error(t('unavailable'))
         return rpc(endpoint, payload ?? {})
       }
 
+      const flash = text => {
+        setToast(text)
+        setTimeout(() => setToast(''), 3500)
+      }
+
+      const applyData = data => {
+        const engines = data?.engines ?? []
+        const first = engines.flatMap(engine => engine.models ?? [])[0]?.id ?? ''
+        setChoice({
+          model: data?.config?.model || first,
+          maxRounds: data?.config?.maxRounds ?? 3,
+          enabled: data?.config?.enabled === true,
+        })
+        setLlamaModel(data?.config?.llamacppModel ?? '')
+        setState({ phase: 'ready', data, error: '' })
+      }
+
       const load = async () => {
-        setState(prev => ({ ...prev, loading: true, error: '' }))
+        setState(prev => ({ ...prev, phase: prev.data ? 'ready' : 'loading', error: '' }))
         try {
-          const data = await call('status')
-          setState({ loading: false, error: '', data, notice: '' })
-          const first = data?.engines?.[0]?.models?.[0]?.id ?? ''
-          setChoice({
-            model: data?.config?.model ?? first,
-            maxRounds: data?.config?.maxRounds ?? 3,
-          })
+          applyData(await call('status'))
         } catch (error) {
-          setState({ loading: false, error: String(error?.message ?? error), data: null, notice: '' })
+          setState(prev => ({ phase: prev.data ? 'ready' : 'error', data: prev.data, error: String(error?.message ?? error) }))
         }
       }
 
       const clean = async () => {
-        setState(prev => ({ ...prev, loading: true, notice: '' }))
+        setBusy(true)
         try {
           const result = await call('clean')
-          const rows = (result?.results ?? []).map(row => `${row.model}: ${row.detail}`).join('\n')
-          setState(prev => ({ ...prev, loading: false, notice: `${t('cleaned')}${rows}` }))
+          const detail = (result?.results ?? []).map(row => `${row.model}: ${row.detail}`).join('\n')
+          flash(detail === '' ? t('cleaned') : `${t('cleaned')}\n${detail}`)
           await load()
         } catch (error) {
-          setState(prev => ({ ...prev, loading: false, error: String(error?.message ?? error) }))
+          setState(prev => ({ ...prev, error: String(error?.message ?? error) }))
+        } finally {
+          setBusy(false)
         }
       }
 
+      // 统一构造保存载荷：空模型名不发送，否则会把已选好的模型洗成空字符串。
+      const payload = extra => {
+        const body = {
+          maxRounds: Number(choice.maxRounds) || 3,
+          enabled: choice.enabled,
+          llamacppModel: llamaModel,
+          ...extra,
+        }
+        if (choice.model !== '') body.model = choice.model
+        return body
+      }
+
       const save = async () => {
-        setState(prev => ({ ...prev, loading: true, notice: '' }))
+        setBusy(true)
         try {
-          await call('save', { model: choice.model, maxRounds: Number(choice.maxRounds) || 3 })
-          setState(prev => ({ ...prev, loading: false, notice: '已保存' }))
+          await call('save', payload())
+          flash('已保存')
         } catch (error) {
-          setState(prev => ({ ...prev, loading: false, error: String(error?.message ?? error) }))
+          setState(prev => ({ ...prev, error: String(error?.message ?? error) }))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      // 路径失焦即保存：输入框里的东西不应该靠“记得点保存”才不丢。
+      const persistPath = async () => {
+        try {
+          await call('save', payload())
+          flash(t('pathSaved'))
+        } catch (error) {
+          setState(prev => ({ ...prev, error: String(error?.message ?? error) }))
+        }
+      }
+
+      const toggle = async next => {
+        const value = next === true
+        setChoice(prev => ({ ...prev, enabled: value }))
+        try {
+          await call('save', payload({ enabled: value }))
+          flash(value ? t('enableOn') : t('enableOff'))
+        } catch (error) {
+          setChoice(prev => ({ ...prev, enabled: !value }))
+          setState(prev => ({ ...prev, error: String(error?.message ?? error) }))
+        }
+      }
+
+      // 启动引擎：点一下就在后台拉起，然后等它就绪并重新扫描。
+      const startEngine = async kind => {
+        setStarting(kind)
+        try {
+          if (kind === 'llamacpp') {
+            await call('save', payload())
+          }
+          const result = await call('start', { kind })
+          flash(result?.running ? `${kind} ${t('started')}` : (result?.reason ?? `${kind} 启动超时`))
+          await load()
+        } catch (error) {
+          setState(prev => ({ ...prev, error: String(error?.message ?? error) }))
+        } finally {
+          setStarting('')
         }
       }
 
@@ -123,31 +224,108 @@ window.__ModuleLoader__.load({
 
       const engines = state.data?.engines ?? []
       const models = engines.flatMap(engine => engine.models ?? [])
+      const reviewer = state.data?.reviewerAvailable === true
+      const hasOllama = engines.some(engine => engine.kind === 'ollama')
+      const hasLlama = engines.some(engine => engine.kind === 'llamacpp')
 
       return h('div', { className: 'lrl-root' }, [
         h('style', { key: 'css' }, CSS),
+
         h('div', { className: 'lrl-head', key: 'head' }, [
-          h('h3', { key: 't' }, t('title')),
-          h('p', { key: 's' }, t('subtitle')),
+          h('div', { key: 'text' }, [
+            h('h3', { className: 'lrl-title', key: 't' }, t('title')),
+            h('p', { className: 'lrl-sub', key: 's' }, t('subtitle')),
+          ]),
+          h('span', {
+            key: 'pill',
+            className: `lrl-pill ${reviewer ? 'on' : 'off'}`,
+            title: reviewer ? t('reviewerOn') : t('reviewerOff'),
+          }, reviewer ? t('reviewerOn') : t('reviewerOff')),
         ]),
 
         h('div', { className: 'lrl-card', key: 'engines' }, [
-          h('div', { className: 'lrl-row', key: 'h' }, [
+          h('div', { className: 'lrl-card-head', key: 'h' }, [
             h('span', { className: 'lrl-label', key: 'l' }, t('engines')),
-            h('span', { className: 'lrl-note', key: 'n' }, state.data?.scannedAt ?? ''),
+            h('span', { className: 'lrl-note', key: 'n' },
+              engines.length === 0 ? '' : `${engines.length} 个引擎 · ${models.length} ${t('models')}`),
           ]),
-          engines.length === 0
-            ? h('div', { className: 'lrl-note', key: 'empty' }, t('none'))
-            : engines.map((engine, index) => h('div', { className: 'lrl-engine', key: `e${index}` }, [
-                h('div', { key: 'k' }, [
-                  h('span', { className: 'lrl-tag', key: 'tag' }, engine.kind),
-                  h('span', { key: 'u', style: { marginLeft: 8, fontSize: 12, opacity: 0.7 } }, engine.baseUrl),
-                ]),
-                h('div', { className: 'lrl-models', key: 'm' }, (engine.models ?? []).map(m => m.id).join(' · ') || '—'),
-              ])),
+          state.phase === 'loading' && engines.length === 0
+            ? h('div', { className: 'lrl-note', key: 'load' }, t('busy'))
+            : engines.length === 0
+              ? h('div', { className: 'lrl-empty', key: 'empty' }, [
+                  h('strong', { key: 'a' }, t('none')),
+                  h('span', { className: 'lrl-note', key: 'b' }, t('noneHint')),
+                ])
+              : engines.map((engine, index) => h('div', { className: 'lrl-engine', key: `e${index}` }, [
+                  h('div', { className: 'lrl-engine-head', key: 'h' }, [
+                    h('span', { className: 'lrl-tag', key: 'tag' }, engine.kind),
+                    h('span', { className: 'lrl-note', key: 'u' }, engine.baseUrl),
+                  ]),
+                  h('div', { className: 'lrl-models', key: 'm' },
+                    (engine.models ?? []).length === 0
+                      ? h('span', { className: 'lrl-note', key: 'none' }, '（无模型）')
+                      : (engine.models ?? []).map((m, i) => h('span', { className: 'lrl-chip', key: `m${i}` }, m.id))),
+                ])),
+          h('div', { className: 'lrl-actions', key: 'start' }, [
+            !hasOllama
+              ? h('button', {
+                  key: 'so',
+                  className: 'lrl-btn',
+                  disabled: starting !== '',
+                  onClick: () => startEngine('ollama'),
+                }, starting === 'ollama' ? t('starting') : t('startOllama'))
+              : null,
+            !hasLlama
+              ? h('button', {
+                  key: 'sl',
+                  className: 'lrl-btn',
+                  disabled: starting !== '' || llamaModel.trim() === '',
+                  title: llamaModel.trim() === '' ? t('llamaPathHint') : undefined,
+                  onClick: () => startEngine('llamacpp'),
+                }, starting === 'llamacpp' ? t('starting') : t('startLlama'))
+              : null,
+          ]),
+          !hasLlama
+            ? h('div', { className: 'lrl-row', key: 'llamapath' }, [
+                h('span', { className: 'lrl-label', key: 'l' }, t('llamaPath')),
+                h('input', {
+                  key: 'i',
+                  className: 'lrl-select',
+                  type: 'text',
+                  placeholder: 'D:\\models\\qwen2.5-7b.gguf',
+                  value: llamaModel,
+                  style: { width: 320 },
+                  onChange: event => setLlamaModel(event.target.value),
+                  onBlur: () => persistPath(),
+                }),
+              ])
+            : null,
         ]),
 
         h('div', { className: 'lrl-card', key: 'config' }, [
+          h('div', { className: 'lrl-card-head', key: 'h' }, [
+            h('span', { className: 'lrl-label', key: 'l' }, t('title')),
+            h('span', { className: 'lrl-note', key: 'n' }, state.data?.scannedAt ?? ''),
+          ]),
+          h('div', { className: 'lrl-row', key: 'enable' }, [
+            h('span', { className: 'lrl-label', key: 'l' }, t('enable')),
+            h('label', { className: 'lrl-switch', key: 'sw' }, [
+              h('input', {
+                key: 'cb',
+                type: 'checkbox',
+                checked: choice.enabled,
+                disabled: models.length === 0,
+                onChange: event => toggle(event.target.checked),
+              }),
+              h('span', {
+                key: 'v',
+                className: 'lrl-note',
+                style: choice.enabled && models.length > 0 ? { color: C.ok } : undefined,
+              }, models.length === 0
+                ? (engines.length === 0 ? t('needEngine') : t('needModel'))
+                : (choice.enabled ? t('enableOn') : t('enableOff'))),
+            ]),
+          ]),
           h('div', { className: 'lrl-row', key: 'model' }, [
             h('span', { className: 'lrl-label', key: 'l' }, t('model')),
             h('select', {
@@ -168,30 +346,29 @@ window.__ModuleLoader__.load({
               min: 1,
               max: 10,
               value: choice.maxRounds,
-              onChange: event => setChoice(prev => ({ ...prev, maxRounds: event.target.value })),
               style: { width: 72 },
+              onChange: event => setChoice(prev => ({ ...prev, maxRounds: event.target.value })),
             }),
           ]),
-          h('div', { className: 'lrl-row', key: 'reviewer' }, [
-            h('span', { className: 'lrl-label', key: 'l' }, t('reviewer')),
-            h('span', { className: 'lrl-note', key: 'v' }, state.data?.reviewerAvailable ? t('reviewerOn') : t('reviewerOff')),
-          ]),
           h('div', { className: 'lrl-actions', key: 'actions' }, [
-            h('button', { key: 'save', className: 'lrl-btn primary', disabled: state.loading, onClick: save }, t('save')),
-            h('button', { key: 'scan', className: 'lrl-btn', disabled: state.loading, onClick: load }, t('scan')),
-            h('button', { key: 'clean', className: 'lrl-btn', disabled: state.loading, onClick: clean }, t('clean')),
+            h('button', { key: 'save', className: 'lrl-btn primary', disabled: busy, onClick: save }, t('save')),
+            h('button', { key: 'scan', className: 'lrl-btn', disabled: busy, onClick: load }, t('scan')),
+            h('button', { key: 'clean', className: 'lrl-btn', disabled: busy, onClick: clean }, t('clean')),
           ]),
         ]),
 
-        state.notice ? h('div', { className: 'lrl-note', key: 'notice', style: { whiteSpace: 'pre-wrap' } }, state.notice) : null,
-        state.error ? h('div', { className: 'lrl-err', key: 'err' }, `${t('failed')}${state.error}`) : null,
-        state.loading ? h('div', { className: 'lrl-note', key: 'busy' }, t('busy')) : null,
+        toast ? h('div', { className: 'lrl-toast', key: 'toast' }, toast) : null,
+        state.error
+          ? h('div', { className: 'lrl-error', key: 'err' }, [
+              h('div', { key: 'm' }, `${t('failed')}${state.error}`),
+              h('button', { key: 'r', className: 'lrl-btn', style: { marginTop: 8 }, onClick: load }, t('retry')),
+            ])
+          : null,
       ])
     }
 
     return {
-      // cordis refuses property access on an un-injected service — that is what
-      // produced `cannot get property "slots" without inject`.
+      // cordis refuses property access on an un-injected service.
       inject: ['slots', 'connection'],
       apply(ctx) {
         const connection = typeof ctx.get === 'function' ? ctx.get('connection') : ctx.connection

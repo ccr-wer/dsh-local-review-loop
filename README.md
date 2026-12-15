@@ -25,6 +25,8 @@
 
 ## 行为
 
+- **启动引擎**：没扫到引擎时，设置页会给出「启动 Ollama」/「启动 llama.cpp」按钮。点击后后台拉起、等到端口响应再自动重扫。llama.cpp 需要先填 gguf 路径（文件不存在则不启动）；已在运行时不会重复拉起。子进程 detached、不经 shell、argv 固定。
+- **启用 / 取消启用**：设置页有一个“作为子 Agent 启用”开关，默认关闭；未启用时 `local_review_run` 直接返回 `disabled`，不会偷偷跑。没扫到本地模型时开关置灰并提示原因。开关改动立即落盘。
 - **执行入口在会话，不在设置页**：Agent 通过三个工具调用 —— `local_review_run`（执行+验收+重跑）、`local_engines`（列引擎）、`local_cache_clean`（清缓存）。设置页只做配置与清理。
 - **清理是全部清理**：本地 KV 缓存无法按任务区分，按你的要求一次清光。
 - **验收不可用 ≠ 不通过**：审查模型调不到时返回 `review-unavailable` 并停止。
@@ -42,7 +44,8 @@
 
 ```powershell
 node test/run.mjs     # 17 项：扫描、清理、循环、能力探测、挂载回执
-node test/extra.mjs   # 26 项：本地引擎调用、任务全链路、job 生命周期、前端渲染
+node test/extra.mjs   # 43 项：本地引擎调用、任务全链路、会话工具、配置合并、前端渲染
+node test/start.mjs   # 13 项：引擎启动的命令构造、幂等、并发、超时、spawn 失败
 ```
 
 两套都是离线的：mock 引擎 + 假宿主 + stub React，不需要 DSH、不需要真机。
