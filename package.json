@@ -1,6 +1,6 @@
 {
   "name": "dsh-local-review-loop",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "description": "本地模型执行、当前会话模型验收：扫描 Ollama / llama.cpp，清理本地 KV 缓存，设置页可选执行模型。",
   "license": "MIT",
@@ -32,7 +32,14 @@
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
-  "files": ["index.js", "client.js", "src", "cordis.patch.yml", "README.md"],
+  "files": [
+    "index.js",
+    "client.js",
+    "src",
+    "tools",
+    "cordis.patch.yml",
+    "README.md"
+  ],
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
