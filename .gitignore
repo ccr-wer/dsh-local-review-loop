@@ -1,0 +1,8 @@
+node_modules/
+.DS_Store
+Thumbs.db
+*.log
+
+# 本地运行产物（回执与配置不进仓库）
+boot.json
+config.json

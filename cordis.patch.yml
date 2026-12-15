@@ -1,0 +1,5 @@
+# dsh-local-review-loop bundle patch.
+- insert:
+    - id: local-review-loop
+      name: 'dsh-local-review-loop'
+      config: {}

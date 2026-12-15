@@ -1,0 +1,56 @@
+# dsh-local-review-loop
+
+本地模型干活、当前会话模型验收的循环插件。Ollama / llama.cpp 双引擎扫描，本地 KV 缓存一键全清，设置页可选执行模型。
+
+## 设计约束
+
+**不随 DSH 版本变化。** 具体做法：
+
+- 全包零 `@deepseek-ai/*` import，不读 DSH 版本号，不写 `peerDependencies`
+- 宿主能力靠运行时探测（`src/kernel.js` 的 `detect`），不靠契约假设
+- 任何能力缺失都降级，不抛异常：没有设置页就当作无 UI 模块加载
+- 每次挂载写回执 `~/.dsh/dsh-local-review-loop/boot.json`，记录探测到的能力与方法名
+
+需要说明的边界：如果 DSH 哪天删掉设置页 slot，"插件仍能加载、但界面消失"；这不是崩溃，也不是需要改代码才能启动。真正无法保证的是"UI 一定还在"——那由宿主决定。
+
+## 目录
+
+| 文件 | 作用 |
+|---|---|
+| `index.js` | 插件入口：探测宿主、注册设置页、后台扫描、导出业务函数 |
+| `src/kernel.js` | 唯一的宿主接触面（探测 / 取服务 / 调会话模型 / 读写状态） |
+| `src/scan.js` | 引擎扫描（Ollama 11434，llama.cpp 8080/8081/8000/1234/5000） |
+| `src/clean.js` | 缓存清理（Ollama `keep_alive: 0` 全部卸载；llama.cpp 如实报告不支持） |
+| `src/review.js` | 执行→验收→重跑循环，`pass / fail / unavailable` 三态判定 |
+
+## 行为
+
+- **执行入口在会话，不在设置页**：Agent 通过三个工具调用 —— `local_review_run`（执行+验收+重跑）、`local_engines`（列引擎）、`local_cache_clean`（清缓存）。设置页只做配置与清理。
+- **清理是全部清理**：本地 KV 缓存无法按任务区分，按你的要求一次清光。
+- **验收不可用 ≠ 不通过**：审查模型调不到时返回 `review-unavailable` 并停止。
+- **轮数上限**默认 3，宿主侧强制夹在 1–10。
+- **验收输入有上限**：本地输出超过 8000 字符会截断后再交给审查模型。
+
+## 状态文件
+
+```
+~/.dsh/dsh-local-review-loop/boot.json    每次挂载/卸载的回执
+~/.dsh/dsh-local-review-loop/config.json  执行模型、最大轮数
+```
+
+## 测试
+
+```powershell
+node test/run.mjs     # 17 项：扫描、清理、循环、能力探测、挂载回执
+node test/extra.mjs   # 26 项：本地引擎调用、任务全链路、job 生命周期、前端渲染
+```
+
+两套都是离线的：mock 引擎 + 假宿主 + stub React，不需要 DSH、不需要真机。
+
+## 安装位置
+
+```
+~/.dsh/profiles/desktop/node_modules/dsh-local-review-loop  ->  D:\scnet\dsh-local-review-loop
+```
+
+profile 的 `package.json` 里同时登记了 `dependencies` 与 `dsh.profile.bundles`，备份为 `package.json.bak-local-loop`。
