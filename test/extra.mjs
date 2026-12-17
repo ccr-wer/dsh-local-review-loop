@@ -165,9 +165,11 @@ const ReactStub = {
 
 let registered = null
 let wrapper = null
+let loaderSpec = null
 globalThis.window = {
   __ModuleLoader__: {
     load(spec) {
+      loaderSpec = spec
       const plugin = spec.factory(name => {
         if (name === 'react') return ReactStub
         throw new Error(`unexpected require ${name}`)
@@ -191,6 +193,11 @@ globalThis.window = {
 await import('../client.js')
 check('client 声明注入依赖', Array.isArray(globalThis.__inject) && globalThis.__inject.includes('slots') && globalThis.__inject.includes('connection'), JSON.stringify(globalThis.__inject))
 check('client 注册了 settings.section', registered?.name === 'settings.section' && registered.id === 'local-review-loop', JSON.stringify(registered))
+// The host matches what it loaded against what the module registers by id, so a
+// rename that misses this string loads the module and registers nothing.
+check('client 加载 id 与包名一致',
+  loaderSpec?.id === JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).name,
+  `${loaderSpec?.id}`)
 check('client 分区有导航标签', typeof registered?.label === 'function' && registered.label() === '本地模型验收')
 check('client 传上了组件', typeof wrapper === 'function')
 

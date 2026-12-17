@@ -13,7 +13,10 @@
  */
 
 window.__ModuleLoader__.load({
-  id: 'dsh-local-review-loop',
+  // Must equal the package name: the host matches what it loaded against what
+  // this call registers, and a scoped package name no longer reads as the bare
+  // directory name.
+  id: '@ccr-wer/dsh-local-review-loop',
   factory(require) {
     const React = require('react')
     const h = React.createElement
