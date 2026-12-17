@@ -8,11 +8,13 @@
 
 | 填什么 | 例子 |
 |---|---|
-| npm 包名 | `dsh-local-review-loop` |
+| npm 包名 | `@ccr-wer/dsh-local-review-loop` |
 | GitHub 仓库地址 | `https://github.com/ccr-wer/dsh-local-review-loop` |
 | 本地目录路径 | `D:\scnet\dsh-local-review-loop` |
 
 安装源选「npm 官方源」时，包名会从 npm 拉取。装完重启 DSH，设置页会出现「本地模型验收」。
+
+包名带 scope：`npm i @ccr-wer/dsh-local-review-loop`，DSH 安装器里直接填这个名字即可。
 
 `tools/install.mjs` 仅作为**离线/开发用备用方式**：它把仓库目录链接进 profile 并写 `dependencies` + `dsh.profile.bundles`。日常安装不需要它，且不要与官方安装器同时使用，否则会出现两份登记。
 

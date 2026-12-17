@@ -13,7 +13,7 @@ const PKG = path.join(PROFILE, 'package.json')
 // `import.meta.url` is percent-encoded and carries a leading slash on Windows.
 const here = path.dirname(decodeURIComponent(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/u, '$1')))
 const SRC = path.resolve(here, '..')
-const NAME = 'dsh-local-review-loop'
+const NAME = '@ccr-wer/dsh-local-review-loop'
 
 const raw = fs.readFileSync(PKG, 'utf8')
 if (raw.charCodeAt(0) === 0xFEFF) throw new Error('profile package.json 已带 BOM，先修复再装')
