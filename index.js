@@ -265,7 +265,6 @@ export function apply(ctx, config = {}) {
               maxRounds: payload?.maxRounds,
               enabled: payload?.enabled,
               llamacppModel: payload?.llamacppModel,
-              keepAlive: payload?.keepAlive,
               extraArgs: payload?.extraArgs,
             })
           }
@@ -405,7 +404,6 @@ export async function runTask(ctx, { task, maxRounds, model, signal, engines } =
         model: chosen.model,
         prompt: buildPrompt(task, feedback, round),
         signal: runSignal,
-        keepAlive: cfg.keepAlive,
       }), {
         signal: inner,
         label: `${task.slice(0, 24)} · round ${round}`,
@@ -461,12 +459,6 @@ export function chooseEngine(patch) {
       : DEFAULT_QUEUE_WAIT_SECONDS
   }
   if (typeof patch?.llamacppModel === 'string') next.llamacppModel = patch.llamacppModel.trim()
-  // 驻留时长：模型在一次生成后多久释放显存。只接受 Ollama 的时长写法，
-  // 否则写空（回到 Ollama 默认）而不是存一条无效值。
-  if (typeof patch?.keepAlive === 'string') {
-    const raw = patch.keepAlive.trim()
-    next.keepAlive = /^-?\d+(?:\.\d+)?(?:ms|s|m|h)$/u.test(raw) ? raw : ''
-  }
   // 附加参数按引擎分别存，值只可能是数组（永不是 shell 字符串）。
   if (patch?.extraArgs && typeof patch.extraArgs === 'object' && !Array.isArray(patch.extraArgs)) {
     const merged = { ...(next.extraArgs ?? {}) }

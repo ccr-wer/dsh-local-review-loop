@@ -39,10 +39,10 @@ function pickText(body, kind) {
  * Ask one local model for a complete answer.
  *
  * @param {{kind: string, baseUrl: string}} engine
- * @param {{model: string, prompt: string, signal?: AbortSignal, timeoutMs?: number, keepAlive?: string}} request
+ * @param {{model: string, prompt: string, signal?: AbortSignal, timeoutMs?: number}} request
  * @returns {Promise<string>}
  */
-export async function generateText(engine, { model, prompt, signal, timeoutMs = DEFAULT_TIMEOUT_MS, keepAlive }) {
+export async function generateText(engine, { model, prompt, signal, timeoutMs = DEFAULT_TIMEOUT_MS }) {
   if (!engine || typeof engine.baseUrl !== 'string') throw new Error('本地引擎信息缺失')
   if (typeof model !== 'string' || model === '') throw new Error('没有选择本地模型')
 
@@ -57,12 +57,6 @@ export async function generateText(engine, { model, prompt, signal, timeoutMs = 
   }
   if (engine.kind === 'ollama') {
     payload.options = { temperature: 0.2 }
-    // Explicit residency window instead of Ollama's default: the caller decides
-    // how long a model holds VRAM after this turn. Invalid values are dropped
-    // rather than sent, so Ollama's own default applies.
-    if (typeof keepAlive === 'string' && /^-?\d+(?:\.\d+)?(?:ms|s|m|h)$/u.test(keepAlive.trim())) {
-      payload.keep_alive = keepAlive.trim()
-    }
   } else {
     payload.temperature = 0.2
   }

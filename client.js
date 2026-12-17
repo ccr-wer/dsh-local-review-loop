@@ -41,9 +41,7 @@ window.__ModuleLoader__.load({
       subtitle: '设置本机执行模型；任务在会话里交给 Agent 执行，不在这里录入。',
       scan: '重新扫描',
       clean: '清理全部缓存',
-      cleanOne: '清理缓存', resident: '驻留',
-          keepAlive: '驻留时长',
-          keepAliveHint: '如 5m / 30s，留空用 Ollama 默认；llama.cpp 不适用', queued: '排队',
+      cleanOne: '清理缓存', resident: '驻留', queued: '排队',
       save: '保存',
       engines: '本地引擎',
       none: '未发现本地引擎（Ollama / llama.cpp）',
@@ -117,7 +115,6 @@ window.__ModuleLoader__.load({
       const [toast, setToast] = React.useState('')
       const [busy, setBusy] = React.useState(false)
       const [llamaModel, setLlamaModel] = React.useState('')
-      const [keepAlive, setKeepAlive] = React.useState('')
       const [starting, setStarting] = React.useState('')
 
       const call = async (endpoint, payload) => {
@@ -139,7 +136,6 @@ window.__ModuleLoader__.load({
           enabled: data?.config?.enabled === true,
         })
         setLlamaModel(data?.config?.llamacppModel ?? '')
-        setKeepAlive(data?.config?.keepAlive ?? '')
         setState({ phase: 'ready', data, error: '' })
       }
 
@@ -178,7 +174,6 @@ window.__ModuleLoader__.load({
           maxRounds: Number(choice.maxRounds) || 3,
           enabled: choice.enabled,
           llamacppModel: llamaModel,
-          keepAlive,
           ...extra,
         }
         if (choice.model !== '') body.model = choice.model
@@ -408,20 +403,6 @@ window.__ModuleLoader__.load({
               style: { width: 72 },
               onChange: event => setChoice(prev => ({ ...prev, maxRounds: event.target.value })),
             }),
-          ]),
-          h('div', { className: 'lrl-row', key: 'keepalive' }, [
-            h('span', { className: 'lrl-label', key: 'l' }, t('keepAlive')),
-            h('input', {
-              key: 'i',
-              className: 'lrl-select',
-              type: 'text',
-              placeholder: '5m',
-              value: keepAlive,
-              style: { width: 90 },
-              onChange: event => setKeepAlive(event.target.value),
-              onBlur: () => { save().catch(() => {}) },
-            }),
-            h('span', { className: 'lrl-note', key: 'n' }, t('keepAliveHint')),
           ]),
           h('div', { className: 'lrl-actions', key: 'actions' }, [
             h('button', { key: 'save', className: 'lrl-btn primary', disabled: busy, onClick: save }, t('save')),

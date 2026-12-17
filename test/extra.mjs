@@ -280,16 +280,6 @@ check('保存不会丢掉引擎选择', afterSave.engine === 'ollama' && afterSa
 chooseEngine({ enabled: true })
 check('开关不改动模型选择', JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')).model === 'llama3.1:8b')
 
-// 驻留时长：只收 Ollama 的时长写法，其余写空以回到默认。
-chooseEngine({ keepAlive: '5m' })
-check('合法的 keepAlive 被保存', JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')).keepAlive === '5m')
-chooseEngine({ keepAlive: '5 minutes' })
-check('非法 keepAlive 清空而不是存死值', JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')).keepAlive === '')
-chooseEngine({ keepAlive: '30s' })
-check('秒级写法也接受', JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')).keepAlive === '30s')
-check('设置页有驻留时长输入框', /keepAlive/u.test(fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8'))
-  && /setKeepAlive\(/u.test(fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')))
-
 const judge = text => ({ get: name => (name === 'llm' ? { complete: async () => text } : undefined) })
 check('PASS 判为通过', (await review(judge('PASS'), { task: 't', output: 'o' })).decision === 'pass')
 const failedVerdict = await review(judge('FAIL\n缺少边界处理'), { task: 't', output: 'o' })
@@ -298,32 +288,6 @@ check('乱答不算通过也不空转', (await review(judge('我觉得还可以'
 check('调不到 llm 报不可用', (await review({ get: () => undefined }, { task: 't', output: 'o' })).decision === 'unavailable')
 
 /* ------------------------------------------------ 队列与驻留（移植自 ComfyUI） */
-
-// generateText 带不带 keep_alive，是“驻留时长可配”能不能生效的关键。
-{
-  const captured = []
-  const realFetch = globalThis.fetch
-  globalThis.fetch = async (url, init = {}) => {
-    captured.push({ url: String(url), body: init.body === undefined ? null : JSON.parse(init.body) })
-    // Two wires, two response shapes — the stub has to answer both.
-    const body = String(url).includes('/v1/chat/completions')
-      ? { choices: [{ message: { content: 'ok' } }] }
-      : { message: { content: 'ok' } }
-    return {
-      ok: true,
-      status: 200,
-      text: async () => JSON.stringify(body),
-      json: async () => body,
-    }
-  }
-  await generateText({ kind: 'ollama', baseUrl: 'http://127.0.0.1:9', models: [] }, { model: 'm', prompt: 'p', keepAlive: '5m' })
-  await generateText({ kind: 'ollama', baseUrl: 'http://127.0.0.1:9', models: [] }, { model: 'm', prompt: 'p', keepAlive: 'soon' })
-  await generateText({ kind: 'llamacpp', baseUrl: 'http://127.0.0.1:9', models: [] }, { model: 'm', prompt: 'p', keepAlive: '5m' })
-  globalThis.fetch = realFetch
-  check('生成时携带 keep_alive', captured[0]?.body?.keep_alive === '5m', JSON.stringify(captured[0]?.body))
-  check('非法 keepAlive 不下发', captured[1]?.body?.keep_alive === undefined, JSON.stringify(captured[1]?.body))
-  check('llama.cpp 不带 keep_alive', captured[2]?.body?.keep_alive === undefined, JSON.stringify(captured[2]?.body))
-}
 
 // 同一个引擎的两个任务必须排队：并发不会更快，只会抢同一份显存。
 {
