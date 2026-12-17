@@ -124,6 +124,7 @@ const dynamic = await listen((request, response) => {
 })
 
 const found = await scan('127.0.0.1', {
+  only: ['ollama', 'llamacpp'],
   env: {},
   discover: async () => [dynamic.port],
 })
@@ -137,7 +138,8 @@ const decoy = await listen((request, response) => {
   response.writeHead(200, { 'content-type': 'application/json' })
   response.end(JSON.stringify({ hello: 'world' }))
 })
-const decoyScan = await scan('127.0.0.1', { env: {}, discover: async () => [decoy.port] })
+const decoyScan = await scan('127.0.0.1', {
+  only: ['ollama', 'llamacpp'], env: {}, discover: async () => [decoy.port] })
 check('形状校验: 普通 JSON 服务不被误判为引擎', decoyScan.engines.length === 0, JSON.stringify(decoyScan.engines))
 await close(decoy.server)
 
@@ -145,6 +147,7 @@ await close(decoy.server)
 
 let discovered = false
 await scan('127.0.0.1', {
+  only: ['ollama', 'llamacpp'],
   ollamaPorts: [11434],
   llamacppPorts: [8080],
   discover: async () => {
@@ -172,7 +175,8 @@ const ollamaLikePort = await listen((request, response) => {
   response.writeHead(404)
   response.end()
 })
-const ollamaLike = await scan('127.0.0.1', { env: {}, discover: async () => [ollamaLikePort.port] })
+const ollamaLike = await scan('127.0.0.1', {
+  only: ['ollama', 'llamacpp'], env: {}, discover: async () => [ollamaLikePort.port] })
 check('形状校验: 仅 /v1/models 命中时用 /api/version 认定为 Ollama', ollamaLike.engines[0]?.kind === 'ollama', JSON.stringify(ollamaLike.engines))
 await close(ollamaLikePort.server)
 
@@ -186,13 +190,15 @@ const llamaLikePort = await listen((request, response) => {
   response.writeHead(404)
   response.end()
 })
-const llamaLike = await scan('127.0.0.1', { env: {}, discover: async () => [llamaLikePort.port] })
+const llamaLike = await scan('127.0.0.1', {
+  only: ['ollama', 'llamacpp'], env: {}, discover: async () => [llamaLikePort.port] })
 check('形状校验: 无 /api/version 的端口判为 llama.cpp', llamaLike.engines[0]?.kind === 'llamacpp', JSON.stringify(llamaLike.engines))
 await close(llamaLikePort.server)
 
 // --- 枚举失败不能拖垮扫描 ----------------------------------------------------
 
 const survived = await scan('127.0.0.1', {
+  only: ['ollama', 'llamacpp'],
   env: {},
   discover: async () => {
     throw new Error('netstat exploded')
@@ -216,10 +222,12 @@ const slowPort = await listen((request, response) => {
   response.end()
 })
 
-const asKnown = await scan('127.0.0.1', { ollamaPorts: [slowPort.port], llamacppPorts: [] })
+const asKnown = await scan('127.0.0.1', {
+  only: ['ollama', 'llamacpp'], ollamaPorts: [slowPort.port], llamacppPorts: [] })
 check('超时预算: 显式配置的端口用长预算，慢引擎仍能发现', asKnown.engines.length === 1, JSON.stringify(asKnown.engines))
 
-const asDynamic = await scan('127.0.0.1', { env: {}, discover: async () => [slowPort.port] })
+const asDynamic = await scan('127.0.0.1', {
+  only: ['ollama', 'llamacpp'], env: {}, discover: async () => [slowPort.port] })
 check('超时预算: 动态端口用短预算，慢引擎不拖慢整轮扫描', asDynamic.engines.length === 0, JSON.stringify(asDynamic.engines))
 await close(slowPort.server)
 

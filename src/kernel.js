@@ -128,7 +128,7 @@ export function service(ctx, name) {
  * points exists is used, and `undefined` means "this host build offers no
  * usable seam" — the caller must then report it rather than fake a verdict.
  */
-export async function reviewWithSessionModel(ctx, { prompt, signal }) {
+export async function askSessionModel(ctx, { prompt, signal }) {
   const llm = service(ctx, 'llm')
   if (!llm) return { ok: false, reason: 'host 未提供 llm 服务' }
 
@@ -158,3 +158,9 @@ function extractText(result) {
   }
   return undefined
 }
+
+/**
+ * The same seam used as the reviewer. One implementation, two names, so each
+ * call site reads as what it is doing.
+ */
+export const reviewWithSessionModel = askSessionModel

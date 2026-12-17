@@ -1,6 +1,6 @@
 {
   "name": "dsh-local-review-loop",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "type": "module",
   "description": "本地模型执行、当前会话模型验收：扫描 Ollama / llama.cpp，清理本地 KV 缓存，设置页可选执行模型。",
   "license": "MIT",

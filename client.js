@@ -38,6 +38,9 @@ window.__ModuleLoader__.load({
       subtitle: '设置本机执行模型；任务在会话里交给 Agent 执行，不在这里录入。',
       scan: '重新扫描',
       clean: '清理全部缓存',
+      cleanOne: '清理缓存', resident: '驻留',
+          keepAlive: '驻留时长',
+          keepAliveHint: '如 5m / 30s，留空用 Ollama 默认；llama.cpp 不适用', queued: '排队',
       save: '保存',
       engines: '本地引擎',
       none: '未发现本地引擎（Ollama / llama.cpp）',
@@ -62,6 +65,7 @@ window.__ModuleLoader__.load({
       busy: '处理中…',
       unavailable: '宿主未提供 connection 服务，此页只读。',
       cleaned: '清理完成',
+      notRunning: '未运行，无需清理',
       failed: '操作失败：',
       retry: '重试',
       models: '个模型',
@@ -110,6 +114,7 @@ window.__ModuleLoader__.load({
       const [toast, setToast] = React.useState('')
       const [busy, setBusy] = React.useState(false)
       const [llamaModel, setLlamaModel] = React.useState('')
+      const [keepAlive, setKeepAlive] = React.useState('')
       const [starting, setStarting] = React.useState('')
 
       const call = async (endpoint, payload) => {
@@ -131,6 +136,7 @@ window.__ModuleLoader__.load({
           enabled: data?.config?.enabled === true,
         })
         setLlamaModel(data?.config?.llamacppModel ?? '')
+        setKeepAlive(data?.config?.keepAlive ?? '')
         setState({ phase: 'ready', data, error: '' })
       }
 
@@ -143,12 +149,18 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const clean = async () => {
+      // 按引擎清理：只传 kind 时后端只处理那一个引擎，各用各的接口。
+      const clean = async kind => {
         setBusy(true)
         try {
-          const result = await call('clean')
-          const detail = (result?.results ?? []).map(row => `${row.model}: ${row.detail}`).join('\n')
-          flash(detail === '' ? t('cleaned') : `${t('cleaned')}\n${detail}`)
+          const result = await call('clean', kind ? { kind } : {})
+          const rows = result?.results ?? []
+          if (kind && rows.length === 0) {
+            flash(`${kind} ${t('notRunning')}`)
+          } else {
+            const detail = rows.map(row => `${row.model}: ${row.detail}`).join('\n')
+            flash(detail === '' ? t('cleaned') : `${t('cleaned')}\n${detail}`)
+          }
           await load()
         } catch (error) {
           setState(prev => ({ ...prev, error: String(error?.message ?? error) }))
@@ -163,6 +175,7 @@ window.__ModuleLoader__.load({
           maxRounds: Number(choice.maxRounds) || 3,
           enabled: choice.enabled,
           llamacppModel: llamaModel,
+          keepAlive,
           ...extra,
         }
         if (choice.model !== '') body.model = choice.model
@@ -188,6 +201,20 @@ window.__ModuleLoader__.load({
           flash(t('pathSaved'))
         } catch (error) {
           setState(prev => ({ ...prev, error: String(error?.message ?? error) }))
+        }
+      }
+
+      // 停止只对插件自己拉起的进程生效；手动启动的会得到一句说明而不是被盲杀。
+      const stopEngine = async kind => {
+        setStopping(kind)
+        try {
+          const result = await call('stop', { kind })
+          flash(result?.stopped ? `${kind} ${t('stoppedLabel')}` : (result?.reason ?? t('stoppedLabel')))
+          await load()
+        } catch (error) {
+          setState(prev => ({ ...prev, error: String(error?.message ?? error) }))
+        } finally {
+          setStopping('')
         }
       }
 
@@ -227,6 +254,19 @@ window.__ModuleLoader__.load({
       const reviewer = state.data?.reviewerAvailable === true
       const hasOllama = engines.some(engine => engine.kind === 'ollama')
       const hasLlama = engines.some(engine => engine.kind === 'llamacpp')
+      // 驻留与排队来自 status 的同一次返回：Ollama 报得出，llama.cpp 报不出，缺失就不显示。
+      const residentRows = state.data?.resident ?? []
+      const queueRows = state.data?.queue ?? []
+      const residentOf = engine => residentRows.find(row => row.baseUrl === engine.baseUrl)?.models ?? []
+      const mb = bytes => Math.round(bytes / 1048576)
+      const liveLine = [
+        residentRows.length === 0
+          ? ''
+          : `${t('resident')} ${residentRows.reduce((n, row) => n + row.models.length, 0)} · ${mb(residentRows.reduce((n, row) => n + row.models.reduce((s, m) => s + (m.vramBytes ?? 0), 0), 0))} MB`,
+        queueRows.length === 0
+          ? ''
+          : `${t('queued')} ${queueRows.reduce((n, row) => n + (row.waiting ?? 0) + (row.running ?? 0), 0)}`,
+      ].filter(Boolean).join(' · ')
 
       return h('div', { className: 'lrl-root' }, [
         h('style', { key: 'css' }, CSS),
@@ -247,7 +287,10 @@ window.__ModuleLoader__.load({
           h('div', { className: 'lrl-card-head', key: 'h' }, [
             h('span', { className: 'lrl-label', key: 'l' }, t('engines')),
             h('span', { className: 'lrl-note', key: 'n' },
-              engines.length === 0 ? '' : `${engines.length} 个引擎 · ${models.length} ${t('models')}`),
+              [
+                engines.length === 0 ? '' : `${engines.length} 个引擎 · ${models.length} ${t('models')}`,
+                liveLine,
+              ].filter(Boolean).join('  ·  ')),
           ]),
           state.phase === 'loading' && engines.length === 0
             ? h('div', { className: 'lrl-note', key: 'load' }, t('busy'))
@@ -259,7 +302,20 @@ window.__ModuleLoader__.load({
               : engines.map((engine, index) => h('div', { className: 'lrl-engine', key: `e${index}` }, [
                   h('div', { className: 'lrl-engine-head', key: 'h' }, [
                     h('span', { className: 'lrl-tag', key: 'tag' }, engine.kind),
-                    h('span', { className: 'lrl-note', key: 'u' }, engine.baseUrl),
+                    h('span', { className: 'lrl-note', key: 'u' },
+                      [
+                        engine.baseUrl,
+                        residentOf(engine).length === 0
+                          ? ''
+                          : `${t('resident')} ${residentOf(engine).length}（${mb(residentOf(engine).reduce((s, m) => s + (m.vramBytes ?? 0), 0))} MB）`,
+                      ].filter(Boolean).join(' · ')),
+                    h('button', {
+                      key: 'c',
+                      className: 'lrl-btn',
+                      style: { marginLeft: 'auto', padding: '2px 8px', fontSize: 11 },
+                      disabled: busy || starting !== '',
+                      onClick: () => clean(engine.kind),
+                    }, t('cleanOne')),
                   ]),
                   h('div', { className: 'lrl-models', key: 'm' },
                     (engine.models ?? []).length === 0
@@ -349,6 +405,20 @@ window.__ModuleLoader__.load({
               style: { width: 72 },
               onChange: event => setChoice(prev => ({ ...prev, maxRounds: event.target.value })),
             }),
+          ]),
+          h('div', { className: 'lrl-row', key: 'keepalive' }, [
+            h('span', { className: 'lrl-label', key: 'l' }, t('keepAlive')),
+            h('input', {
+              key: 'i',
+              className: 'lrl-select',
+              type: 'text',
+              placeholder: '5m',
+              value: keepAlive,
+              style: { width: 90 },
+              onChange: event => setKeepAlive(event.target.value),
+              onBlur: () => { save().catch(() => {}) },
+            }),
+            h('span', { className: 'lrl-note', key: 'n' }, t('keepAliveHint')),
           ]),
           h('div', { className: 'lrl-actions', key: 'actions' }, [
             h('button', { key: 'save', className: 'lrl-btn primary', disabled: busy, onClick: save }, t('save')),

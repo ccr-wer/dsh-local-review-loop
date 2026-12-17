@@ -236,6 +236,12 @@ check('gguf 路径框有占位提示且失焦即存', (() => {
   return Boolean(pathInput && typeof pathInput.placeholder === 'string' && typeof pathInput.onBlur === 'function')
 })())
 check('渲染出保存/扫描/清理', ['保存', '重新扫描', '清理全部缓存'].every(text => labels.includes(text)), JSON.stringify(labels))
+// 渲染桩只跑一次同步 pass，拿不到异步加载后的引擎行，所以这里校验接线本身：
+// 每个引擎行都必须把各自的 kind 交给同一条 clean 路径。
+const clientSource = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+check('引擎行按自身 kind 清理', /onClick: \(\) => clean\(engine\.kind\)/u.test(clientSource))
+check('全部清理仍然保留', /clean: '清理全部缓存'/u.test(clientSource))
+
 check('设置页不再有任务录入框', !JSON.stringify(rendered).includes('textarea'))
 check('标题说明指向会话执行', labels.some(text => typeof text === 'string' && text.includes('会话')), JSON.stringify(labels.slice(0, 4)))
 
@@ -267,12 +273,128 @@ check('保存不会丢掉引擎选择', afterSave.engine === 'ollama' && afterSa
 chooseEngine({ enabled: true })
 check('开关不改动模型选择', JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')).model === 'llama3.1:8b')
 
+// 驻留时长：只收 Ollama 的时长写法，其余写空以回到默认。
+chooseEngine({ keepAlive: '5m' })
+check('合法的 keepAlive 被保存', JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')).keepAlive === '5m')
+chooseEngine({ keepAlive: '5 minutes' })
+check('非法 keepAlive 清空而不是存死值', JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')).keepAlive === '')
+chooseEngine({ keepAlive: '30s' })
+check('秒级写法也接受', JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')).keepAlive === '30s')
+check('设置页有驻留时长输入框', /keepAlive/u.test(fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8'))
+  && /setKeepAlive\(/u.test(fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')))
+
 const judge = text => ({ get: name => (name === 'llm' ? { complete: async () => text } : undefined) })
 check('PASS 判为通过', (await review(judge('PASS'), { task: 't', output: 'o' })).decision === 'pass')
 const failedVerdict = await review(judge('FAIL\n缺少边界处理'), { task: 't', output: 'o' })
 check('FAIL 判为驳回并带理由', failedVerdict.decision === 'fail' && failedVerdict.text.includes('缺少边界处理'))
 check('乱答不算通过也不空转', (await review(judge('我觉得还可以'), { task: 't', output: 'o' })).decision === 'unavailable')
 check('调不到 llm 报不可用', (await review({ get: () => undefined }, { task: 't', output: 'o' })).decision === 'unavailable')
+
+/* ------------------------------------------------ 队列与驻留（移植自 ComfyUI） */
+
+// generateText 带不带 keep_alive，是“驻留时长可配”能不能生效的关键。
+{
+  const captured = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (url, init = {}) => {
+    captured.push({ url: String(url), body: init.body === undefined ? null : JSON.parse(init.body) })
+    // Two wires, two response shapes — the stub has to answer both.
+    const body = String(url).includes('/v1/chat/completions')
+      ? { choices: [{ message: { content: 'ok' } }] }
+      : { message: { content: 'ok' } }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify(body),
+      json: async () => body,
+    }
+  }
+  await generateText({ kind: 'ollama', baseUrl: 'http://127.0.0.1:9', models: [] }, { model: 'm', prompt: 'p', keepAlive: '5m' })
+  await generateText({ kind: 'ollama', baseUrl: 'http://127.0.0.1:9', models: [] }, { model: 'm', prompt: 'p', keepAlive: 'soon' })
+  await generateText({ kind: 'llamacpp', baseUrl: 'http://127.0.0.1:9', models: [] }, { model: 'm', prompt: 'p', keepAlive: '5m' })
+  globalThis.fetch = realFetch
+  check('生成时携带 keep_alive', captured[0]?.body?.keep_alive === '5m', JSON.stringify(captured[0]?.body))
+  check('非法 keepAlive 不下发', captured[1]?.body?.keep_alive === undefined, JSON.stringify(captured[1]?.body))
+  check('llama.cpp 不带 keep_alive', captured[2]?.body?.keep_alive === undefined, JSON.stringify(captured[2]?.body))
+}
+
+// 同一个引擎的两个任务必须排队：并发不会更快，只会抢同一份显存。
+{
+  let concurrent = 0
+  let peak = 0
+  let generated = 0
+  const slow = http.createServer((req, res) => {
+    // Only the generation call is measured: runTask may also probe health on the
+    // same engine, and a probe racing a probe is not the contention we care about.
+    const isGenerate = req.url.startsWith('/api/chat')
+    if (isGenerate) {
+      generated += 1
+      concurrent += 1
+      peak = Math.max(peak, concurrent)
+    }
+    let body = ''
+    req.on('data', chunk => { body += chunk })
+    req.on('end', () => {
+      setTimeout(() => {
+        if (isGenerate) concurrent -= 1
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ message: { content: 'ok' }, models: [{ name: 'm1', size: 1, size_vram: 1, expires_at: '' }] }))
+      }, 60)
+    })
+  })
+  await new Promise(resolve => slow.listen(0, '127.0.0.1', resolve))
+  const slowEngine = { kind: 'ollama', baseUrl: `http://127.0.0.1:${slow.address().port}`, models: [{ id: 'm1' }] }
+  const pass = { get: name => (name === 'llm' ? { complete: async () => 'PASS' } : undefined) }
+
+  const [a, b] = await Promise.all([
+    runTask(pass, { task: 'job-a', model: 'm1', maxRounds: 1, engines: [slowEngine] }),
+    runTask(pass, { task: 'job-b', model: 'm1', maxRounds: 1, engines: [slowEngine] }),
+  ])
+  slow.close()
+  check('两个任务都完成', a.status === 'accepted' && b.status === 'accepted', JSON.stringify([a.status, b.status]))
+  check('两次生成都真的发出去了', generated === 2, String(generated))
+  check('同一引擎一次只跑一个', peak === 1, `峰值并发 ${peak}`)
+}
+
+// 接线：status 上报队列与驻留，设置页把它们显示出来。
+{
+  const indexSource = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+  const clientText = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  check('生成经过串行车道', /lanes\.submit\(/u.test(indexSource))
+  check('status 返回队列与驻留', /queue: lanes\.snapshot\(\)/u.test(indexSource) && /resident\b/u.test(indexSource))
+  check('设置页显示驻留与排队', /residentRows/u.test(clientText) && /queueRows/u.test(clientText))
+}
+
+/* ------------------------------------- 排队上限与会话模型回退 */
+
+{
+  const { requestQueue } = await import('../index.js')
+  const laneKey = 'ollama@http://127.0.0.1:1'
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  const blocker = requestQueue.submit(laneKey, async () => { await hold })
+
+  writeConfig({ enabled: true, model: 'm1', queueWaitSeconds: 1, maxRounds: 1 })
+  const busyEngine = { kind: 'ollama', baseUrl: 'http://127.0.0.1:1', models: [{ id: 'm1' }] }
+  const judge = { get: name => (name === 'llm' ? { complete: async () => '会话模型写的' } : undefined) }
+
+  const started = Date.now()
+  const routed = await runTask(judge, { task: '写点东西', model: 'm1', maxRounds: 1, engines: [busyEngine] })
+  const elapsed = Date.now() - started
+
+  check('排队超时后改走会话模型', routed.status === 'session-fallback', JSON.stringify(routed))
+  check('回退结果标路由为 session', routed.route === 'session')
+  check('回退结果带会话模型的输出', routed.output === '会话模型写的', routed.output)
+  check('回退结果不冒充本地轮次', Array.isArray(routed.rounds) && routed.rounds.length === 0)
+  check('排队上限真的生效', elapsed < 5000, `${elapsed}ms`)
+
+  const offline = { get: () => undefined }
+  const stuck = await runTask(offline, { task: '写点东西', model: 'm1', maxRounds: 1, engines: [busyEngine] })
+  check('会话模型也不可用时报 busy', stuck.status === 'busy' && /会话模型不可用/u.test(stuck.reason), JSON.stringify(stuck))
+
+  release()
+  await blocker.catch(() => {})
+}
 
 ollama.server.close(); llama.server.close()
 fs.rmSync(CONFIG_FILE, { force: true })

@@ -15,20 +15,36 @@ import fs from 'node:fs'
 
 import { cleanAll } from './src/clean.js'
 import { startEngine } from './src/engine-start.js'
+import { adapterOf, baseUrlOf, normalizeExtraArgs, probeAdapter } from './src/engines.js'
+import { stopEngine } from './src/processes.js'
+import { createQueue } from './src/queue.js'
+import { listResident } from './src/residency.js'
 import { generateText } from './src/local.js'
 import { DEFAULT_MAX_ROUNDS, runLoop } from './src/review.js'
 import { scan } from './src/scan.js'
-import { detect, readConfig, reviewWithSessionModel, service, writeBoot, writeConfig } from './src/kernel.js'
+import { detect, readConfig, reviewWithSessionModel, askSessionModel, service, writeBoot, writeConfig } from './src/kernel.js'
 
 export const name = 'local-review-loop'
 // Read once from package.json: a hand-maintained copy had already drifted.
 export const version = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
 
+/**
+ * One serial lane per engine. Two concurrent turns against the same GPU do not
+ * finish faster — they contend for the same VRAM and can force a reload.
+ */
+const lanes = createQueue()
+
+/** Default cap on queue waiting; past it the task is routed to the session model. */
+const DEFAULT_QUEUE_WAIT_SECONDS = 60
+
 /** Surfaced for tests and for a future CLI; the UI never calls these directly. */
 export { cleanAll, runLoop, scan }
 
+/** The live lane set, exported for tests; the UI reads it through `status`. */
+export const requestQueue = lanes
+
 const CHANNEL = 'local-review-loop'
-const ENDPOINTS = ['status', 'scan', 'clean', 'save', 'start']
+const ENDPOINTS = ['status', 'scan', 'clean', 'save', 'start', 'stop']
 
 /** Human-readable summary of a loop result, for the tool channel. */
 export function formatRun(result) {
@@ -77,7 +93,18 @@ function toolDefs(ctx) {
           llamacppPorts: settings.llamacppPorts,
         })
         if (scanned.engines.length === 0) return '未发现本地引擎。'
-        return scanned.engines.map(engine => `${engine.kind} @ ${engine.baseUrl}\n  ${(engine.models ?? []).map(m => m.id).join(', ') || '（无模型）'}`).join('\n')
+        const lines = []
+        for (const engine of scanned.engines) {
+          const models = (engine.models ?? []).map(m => m.id).join(', ') || '（无模型）'
+          const resident = engine.kind === 'ollama' ? await listResident(engine, { timeoutMs: 1500 }) : { ok: false, models: [], reason: 'llama.cpp 无驻留接口' }
+          const held = resident.ok === true
+            ? (resident.models.length === 0
+                ? '驻留 0（显存已释放）'
+                : `驻留 ${resident.models.length}：${resident.models.map(m => `${m.name}（${Math.round(m.vramBytes / 1024 / 1024)} MB 显存）`).join('、')}`)
+            : `驻留未知（${resident.reason}）`
+          lines.push(`${engine.kind} @ ${engine.baseUrl}\n  模型：${models}\n  ${held}`)
+        }
+        return lines.join('\n')
       },
     },
     {
@@ -199,20 +226,62 @@ export function apply(ctx, config = {}) {
               ollamaPorts: settings.ollamaPorts,
               llamacppPorts: settings.llamacppPorts,
             })
+            const stored = readConfig()
+            // Residency is a per-adapter capability: Ollama answers /api/ps,
+            // llama.cpp has no such endpoint. Missing data stays missing rather
+            // than being reported as zero.
+            const resident = []
+            for (const engine of result.engines) {
+              if (engine.kind !== 'ollama') continue
+              const live = await listResident(engine, { timeoutMs: 1200 })
+              if (live.ok === true) resident.push({ kind: engine.kind, baseUrl: engine.baseUrl, models: live.models })
+            }
             return {
               engines: result.engines,
               scannedAt: result.scannedAt,
-              config: readConfig(),
+              config: stored,
+              resident,
+              queue: lanes.snapshot(),
               reviewerAvailable: service(scoped, 'llm') !== null || service(ctx, 'llm') !== null,
             }
           }
           if (endpoint === 'scan') return scan(settings.host ?? '127.0.0.1', { ollamaPorts: settings.ollamaPorts, llamacppPorts: settings.llamacppPorts })
-          if (endpoint === 'clean') return cleanAll(await scan(settings.host ?? '127.0.0.1', { ollamaPorts: settings.ollamaPorts, llamacppPorts: settings.llamacppPorts }))
-          if (endpoint === 'save') return chooseEngine({ model: payload?.model, maxRounds: payload?.maxRounds, enabled: payload?.enabled, llamacppModel: payload?.llamacppModel })
-          if (endpoint === 'start') {
-            return startEngine(payload?.kind, { ...settings, ...readConfig(), host: settings.host ?? '127.0.0.1' }, {
-              scanFn: scan,
+          if (endpoint === 'clean') {
+            const scanned = await scan(settings.host ?? '127.0.0.1', {
+              ollamaPorts: settings.ollamaPorts,
+              llamacppPorts: settings.llamacppPorts,
             })
+            // 每个引擎只用自己的接口清理（Ollama 卸载 / llama.cpp 如实报告），
+            // 所以先按 kind 缩小范围再交给 cleanAll。
+            const only = typeof payload?.kind === 'string' && payload.kind !== '' ? payload.kind : null
+            const scope = only === null
+              ? scanned
+              : { ...scanned, engines: scanned.engines.filter(engine => engine.kind === only) }
+            return cleanAll(scope)
+          }
+          if (endpoint === 'save') {
+            return chooseEngine({
+              model: payload?.model,
+              maxRounds: payload?.maxRounds,
+              enabled: payload?.enabled,
+              llamacppModel: payload?.llamacppModel,
+              keepAlive: payload?.keepAlive,
+              extraArgs: payload?.extraArgs,
+            })
+          }
+          if (endpoint === 'start') {
+            const live = { ...settings, ...readConfig(), host: settings.host ?? '127.0.0.1' }
+            // Readiness is the adapter's own probe path, so the starter needs no
+            // knowledge of which engine it is dealing with.
+            const adapter = adapterOf(String(payload?.kind))
+            return startEngine(payload?.kind, live, {
+              probe: async () => (await probeAdapter(adapter, baseUrlOf(adapter, live), 2000)).ok === true,
+            })
+          }
+          if (endpoint === 'stop') {
+            // Only a pid this plugin recorded is ever stopped; anything started
+            // by hand is reported instead of guessed at.
+            return stopEngine(String(payload?.kind))
           }
           return null
         }), 'local-review-loop: settings rpc')
@@ -319,19 +388,55 @@ export async function runTask(ctx, { task, maxRounds, model, signal, engines } =
     : (Number(cfg.maxRounds) || DEFAULT_MAX_ROUNDS)
   const rounds = Math.min(10, Math.max(1, Math.floor(rawRounds)))
 
+  // How long a task may sit behind another one. Past this the task is routed to
+  // the session model rather than silently waiting.
+  const waitSeconds = Number(cfg.queueWaitSeconds)
+  const waitMs = (Number.isFinite(waitSeconds) && waitSeconds > 0 ? waitSeconds : DEFAULT_QUEUE_WAIT_SECONDS) * 1000
+
   const result = await runLoop({
     task,
     maxRounds: rounds,
     signal,
     generate: ({ feedback, round, signal: inner }) => {
-      return generateText(chosen.engine, {
+      // Serialize per engine, not globally: llama.cpp and Ollama can run at the
+      // same time, but two turns inside one of them cannot.
+      const lane = `${chosen.engine.kind}@${chosen.engine.baseUrl}`
+      return lanes.submit(lane, runSignal => generateText(chosen.engine, {
         model: chosen.model,
         prompt: buildPrompt(task, feedback, round),
+        signal: runSignal,
+        keepAlive: cfg.keepAlive,
+      }), {
         signal: inner,
+        label: `${task.slice(0, 24)} · round ${round}`,
+        // Waiting in line is bounded; the generation itself is not touched here.
+        waitTimeoutMs: waitMs,
       })
     },
     review: ({ output, signal: inner }) => review(ctx, { task, output, signal: inner }),
   })
+
+  // The lane stayed busy past the wait budget: hand this task to the session
+  // model instead of leaving the caller stuck. It is a real route change, so the
+  // result says so and no local round is claimed.
+  if (result?.status === 'generate-failed' && result?.code === 'QUEUE_TIMEOUT') {
+    const drafted = await askSessionModel(ctx, { prompt: buildPrompt(task, '', 1), signal })
+    if (drafted.ok === true) {
+      return {
+        status: 'session-fallback',
+        route: 'session',
+        reason: `本地引擎排队超过 ${Math.round(waitMs / 1000)} 秒，已改由会话模型完成；本轮没有本地执行，也没有经过验收`,
+        output: drafted.text,
+        rounds: [],
+      }
+    }
+    return {
+      status: 'busy',
+      route: 'none',
+      reason: `本地引擎排队超过 ${Math.round(waitMs / 1000)} 秒，且会话模型不可用：${drafted.reason}`,
+      rounds: [],
+    }
+  }
 
   return { ...result, engine: chosen.engine.kind, model: chosen.model }
 }
@@ -348,7 +453,30 @@ export function chooseEngine(patch) {
     maxRounds: patch?.maxRounds ?? current.maxRounds ?? DEFAULT_MAX_ROUNDS,
   }
   if (typeof patch?.enabled === 'boolean') next.enabled = patch.enabled
+  // 排队上限：指令 1–600 秒，超出则回到默认。
+  if (patch?.queueWaitSeconds !== undefined) {
+    const seconds = Math.floor(Number(patch.queueWaitSeconds))
+    next.queueWaitSeconds = Number.isFinite(seconds) && seconds >= 1 && seconds <= 600
+      ? seconds
+      : DEFAULT_QUEUE_WAIT_SECONDS
+  }
   if (typeof patch?.llamacppModel === 'string') next.llamacppModel = patch.llamacppModel.trim()
+  // 驻留时长：模型在一次生成后多久释放显存。只接受 Ollama 的时长写法，
+  // 否则写空（回到 Ollama 默认）而不是存一条无效值。
+  if (typeof patch?.keepAlive === 'string') {
+    const raw = patch.keepAlive.trim()
+    next.keepAlive = /^-?\d+(?:\.\d+)?(?:ms|s|m|h)$/u.test(raw) ? raw : ''
+  }
+  // 附加参数按引擎分别存，值只可能是数组（永不是 shell 字符串）。
+  if (patch?.extraArgs && typeof patch.extraArgs === 'object' && !Array.isArray(patch.extraArgs)) {
+    const merged = { ...(next.extraArgs ?? {}) }
+    for (const [kind, value] of Object.entries(patch.extraArgs)) {
+      const args = normalizeExtraArgs(value)
+      if (args.length === 0) delete merged[kind]
+      else merged[kind] = args
+    }
+    next.extraArgs = merged
+  }
   return writeConfig(next)
 }
 

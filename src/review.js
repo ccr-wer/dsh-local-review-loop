@@ -37,7 +37,7 @@ export async function runLoop({ generate, review, task, maxRounds = DEFAULT_MAX_
     try {
       output = await generate({ task, feedback, round, signal })
     } catch (error) {
-      return { status: 'generate-failed', reason: `本地模型执行失败：${error?.message ?? error}`, rounds, output: lastOutput }
+      return { status: 'generate-failed', reason: `本地模型执行失败：${error?.message ?? error}`, rounds, output: lastOutput, code: error?.code }
     }
     lastOutput = String(output ?? '')
 

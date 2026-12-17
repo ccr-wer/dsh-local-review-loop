@@ -56,7 +56,7 @@ const llamacpp = await listen((req, res) => {
   res.writeHead(404); res.end()
 })
 
-const scanned = await scan('127.0.0.1', { ollamaPorts: [ollama.port], llamacppPorts: [llamacpp.port] })
+const scanned = await scan('127.0.0.1', { ollamaPorts: [ollama.port], llamacppPorts: [llamacpp.port], only: ['ollama', 'llamacpp'] })
 check('scan 发现两台引擎', scanned.engines.length === 2, JSON.stringify(scanned.engines.map(e => e.kind)))
 check('ollama 模型列出', scanned.engines.find(e => e.kind === 'ollama')?.models.length === 2)
 check('llamacpp 模型列出', scanned.engines.find(e => e.kind === 'llamacpp')?.models[0]?.id === 'gguf-local')
