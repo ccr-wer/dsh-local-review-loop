@@ -1,5 +1,7 @@
 # dsh-local-review-loop
 
+Local-model execution with session-model review: scan Ollama and llama.cpp, run a task on the local engine, let the current session model accept or reject it, and clear each engine's cache with its own API.
+
 本地模型干活、当前会话模型验收的循环插件。Ollama / llama.cpp 双引擎扫描，缓存按引擎分别清理，设置页可选执行模型。
 
 ## 安装
@@ -17,6 +19,21 @@
 包名带 scope：`npm i @ccr-wer/dsh-local-review-loop`，DSH 安装器里直接填这个名字即可。
 
 `tools/install.mjs` 仅作为**离线/开发用备用方式**：它把仓库目录链接进 profile 并写 `dependencies` + `dsh.profile.bundles`。日常安装不需要它，且不要与官方安装器同时使用，否则会出现两份登记。
+
+## 前置条件 / Prerequisites
+
+- 本机要有引擎：Ollama（默认 `127.0.0.1:11434`，`ollama` 在 PATH）或 llama.cpp 的 `llama-server`（默认 `127.0.0.1:8080`）。
+- 没扫到引擎时设置页只有空卡片——先启动引擎，再点「重新扫描」。
+- 插件靠 `package.json` 里的 `dsh.bundle`（`cordis.patch.yml`）与 `dsh.client` 加载；`dsh.client` 单独存在不构成可安装插件。
+- 装完要重启 DSH，设置页才会出现。
+
+## 已知限制 / Known limits
+
+- **停止引擎仅 Windows**：终止走 `tasklist` / `taskkill`；Linux / macOS 上「停止」会失败，其余功能可用。
+- **只扫 `127.0.0.1`**：只监听 `::1` 的引擎扫不到。
+- **49152 以上端口不自动发现**：需要时显式配置端口。
+- **llama.cpp 的 KV 清理依赖 `--slots`**：服务未以该参数启动时如实报“未开放槽位接口”，不会假装清过；释放权重只能重启进程。
+- **0–24 小时内发布的版本**：`dsh plugin add` 会跳过，需写明版本号，例如 `@0.4.2`。
 
 ## 设计约束
 
